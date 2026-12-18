@@ -2,18 +2,21 @@
 """Mesh facts for vacuum forming / thermoforming. Measurements only, no verdicts —
 the rules to compare against live in SKILL.md and references/rules.md.
 
-  vf_tool.py measure part.stl [--pull z] [--t 3] [--clamp 25] [--trim auto|<mm>]
+  vf_tool.py measure part.stl [--step part.step] [--pull z] [--t 3] [--clamp 25] [--trim auto|<mm>]
                               [--blank 500x500] [--bar 25] [--dome <mm> | --blow-time <s>]
   vf_tool.py selftest
 
 Dependencies: trimesh, numpy, scipy (+ lxml for .3mf).
-Draft, undercuts and projected area are measured here. If the `dfm` skill of
-earthtojake/text-to-cad is installed alongside, its `mold_tool.py` runs as a silent
-cross-check and the report speaks only when the two disagree.
+Draft, undercuts and projected area are measured here. A second, independent
+measurement from earthtojake/text-to-cad runs as a silent cross-check when one is at
+hand, and the report speaks only when the two disagree:
+  - text-to-cad 0.11 and later: the `cad` command, on the part's STEP (`--step`), because
+    it judges moulding on exact geometry only;
+  - older text-to-cad: `mold_tool.py` of its `dfm` skill, on the mesh.
 """
 import argparse
 import pathlib
-import subprocess, json, math, os, sys, tempfile
+import subprocess, json, math, os, shutil, sys, tempfile
 import numpy as np
 import trimesh
 
@@ -562,14 +565,30 @@ def builtin_facts(mesh, p, wall_limit=45.0, zero_tol=0.5, pitch=2.0, draped=None
     }
 
 
-def geom_facts(path, pull_spec):
-    """Draft, undercuts and projected area — from `mold_tool.py` of the `dfm` skill.
+def geom_facts(path, pull_spec, step=None):
+    """Draft and projected area from a second, independent implementation.
 
     Keeping a second implementation of the same numbers as the primary answer would only
-    let the two drift apart silently, so this one is a cross-check: it runs when the skill
-    is installed and the report speaks only when the two disagree.
-    Set MOLD_TOOL to point at it, or install this skill next to `dfm`.
+    let the two drift apart silently, so this one is a cross-check: it runs when the other
+    tool is at hand and the report speaks only when the two disagree.
+
+    text-to-cad 0.11+ ships one command, `cad`, and judges moulding only on a STEP: given
+    `step` and `cad` on PATH (or CAD_BIN), it is asked for the same pull. Otherwise the
+    `mold_tool.py` of older text-to-cad is run on the mesh: MOLD_TOOL points at it, or the
+    `dfm` skill sits next to this one. Returns (facts, tool name) or (None, why not).
     """
+    cad = os.environ.get("CAD_BIN") or shutil.which("cad")
+    if step and cad:
+        try:
+            out = subprocess.run([cad, "step", "dfm", str(step), "--process", "molding",
+                                  "--pull", pull_spec, "--json"], capture_output=True, timeout=900)
+            d = json.loads(out.stdout)
+            m = d.get("measurements") or {}
+            if m.get("draft") and m.get("projection"):
+                return m, "cad step dfm (text-to-cad)"
+            return None, "cad step dfm gave no measurements: %s" % (d.get("error") or d.get("reason"))
+        except Exception as e:
+            return None, "cad step dfm failed: %s" % e
     env = os.environ.get("MOLD_TOOL")
     here = pathlib.Path(__file__).resolve()
     cands = [pathlib.Path(env)] if env else []
@@ -577,47 +596,58 @@ def geom_facts(path, pull_spec):
               here.parents[1] / "dfm" / "scripts" / "mold_tool.py"]
     tool = next((c for c in cands if c.exists()), None)
     if not (path and tool):
-        return None
+        why = ("text-to-cad not found: install it (`cad` on PATH) and pass --step, or point "
+               "MOLD_TOOL at mold_tool.py of text-to-cad 0.10 or older")
+        if cad and not step:
+            why = "`cad` is installed but judges moulding only on a STEP: pass --step part.step"
+        return None, why
     try:
         out = subprocess.run([sys.executable, str(tool), "measure", str(path), "--pull", pull_spec],
                              capture_output=True, timeout=300)
-        return json.loads(out.stdout)
-    except Exception:
-        return None
+        return json.loads(out.stdout), "mold_tool (dfm skill)"
+    except Exception as e:
+        return None, "mold_tool failed: %s" % e
 
 
-def cross_check(bi, gf, tol=0.02):
-    """Compare the built-in numbers with mold_tool's, and speak only on a disagreement.
+def cross_check(bi, gf, tool=None, tol=0.02):
+    """Compare the built-in numbers with the other tool's, and speak only on a disagreement.
 
     Both stay in the report otherwise and the built-in ones are always the primary answer:
-    the same part must measure the same on every machine, whether or not the other skill
+    the same part must measure the same on every machine, whether or not the other tool
     happens to be installed. The cross-check is there to catch one of the two drifting.
+
+    `cad` measures a STEP, not this mesh: its walls are B-rep faces, so wall area is not
+    comparable and is left out, and the tolerance is wider (5 %) for tessellation.
     """
     if not gf:
-        return {"tool": "mold_tool (dfm skill) not installed", "agrees": None, "differences": None,
-                "note": "install it to have a second, independent measurement of draft and projection"}
+        return {"tool": tool or "none", "agrees": None, "differences": None,
+                "note": "no second measurement: " + (tool or "no tool found")}
+    exact = tool and tool.startswith("cad ")
+    tol = 0.05 if exact else tol
     pairs = {
-        "wall_area_mm2": (bi["draft"]["wall_area_mm2"], (gf.get("draft") or {}).get("wall_area_mm2")),
         "zero_draft_wall_area_mm2": (bi["draft"]["zero_draft_wall_area_mm2"],
                                      (gf.get("draft") or {}).get("zero_draft_wall_area_mm2")),
         "projected_area_mm2": (bi["projection"]["projected_area_mm2"],
                                (gf.get("projection") or {}).get("projected_area_mm2")),
     }
-    diff = {k: {"built_in": a, "mold_tool": b}
+    if not exact:
+        pairs["wall_area_mm2"] = (bi["draft"]["wall_area_mm2"], (gf.get("draft") or {}).get("wall_area_mm2"))
+    diff = {k: {"built_in": a, "other": b}
             for k, (a, b) in pairs.items()
             if b is not None and abs(a - b) > max(tol * max(abs(a), abs(b)), 1.0)}
-    return {"tool": "mold_tool (dfm skill)", "agrees": not diff,
+    return {"tool": tool, "agrees": not diff,
             "differences": diff or None,
-            "note": ("figures above are the built-in measurement; mold_tool agrees within 2 %"
+            "note": ("figures above are the built-in measurement; %s agrees within %d %%" % (tool, round(tol * 100))
                      if not diff else
-                     "the two implementations disagree — look at the mesh, do not average. mold_tool "
-                     "pools facets by the surface they lie on, which usually makes it right about "
-                     "fillets tangent to the pull")}
+                     "the two implementations disagree — look at the model, do not average. The other "
+                     "tool pools facets by the surface they lie on (cad: exact faces of the STEP), "
+                     "which usually makes it right about fillets tangent to the pull; a STEP that is "
+                     "not the same part as the mesh disagrees too")}
 
 
 def measure(mesh, pull, t, clamp, trim, bar=25.0, dome=0.0, blow_rate=None,
             blanks=((500, 500),), path=None, pull_spec="z", method="male",
-            window=None, blow_share=None, given=()):
+            window=None, blow_share=None, given=(), step=None):
     p = pull / np.linalg.norm(pull)
     v = mesh.vertices
     along = v @ p
@@ -631,7 +661,7 @@ def measure(mesh, pull, t, clamp, trim, bar=25.0, dome=0.0, blow_rate=None,
     except Exception:
         drape = None
     bi = builtin_facts(mesh, p, draped=drape)
-    gf = geom_facts(path, pull_spec) or {}
+    gf, gf_tool = geom_facts(path, pull_spec, step)
     trim_mm = (12 + t) if trim == "auto" else float(trim)
     hm = h + trim_mm
     if drape is not None:
@@ -688,7 +718,7 @@ def measure(mesh, pull, t, clamp, trim, bar=25.0, dome=0.0, blow_rate=None,
             "undercuts": bi["undercuts"],
             "projection": bi["projection"],
             "vacuum_force_kgf": round(proj / 1e6 * VACUUM_KGF_PER_M2),
-            "cross_check": cross_check(bi, gf),
+            "cross_check": cross_check(bi, gf, gf_tool),
             "note": ("vacuum_force is the projected area times 9000 kgf/m2 — size the mould base and "
                      "its fixings for that. Measure the FORMED shape: slots and holes that are milled "
                      "after forming read as zero draft and undercuts."),
@@ -750,6 +780,14 @@ def selftest():
     cc = g["cross_check"]                    # speaks only when the two implementations differ
     assert cc["agrees"] in (True, None), cc
     assert cc["differences"] is None, cc
+    # text-to-cad 0.11+ measures the STEP: wall area is not comparable, 5 % covers tessellation
+    exact = {"draft": {"zero_draft_wall_area_mm2": 20400, "wall_area_mm2": 1},
+             "projection": {"projected_area_mm2": 10000}}
+    cc = cross_check(g, exact, "cad step dfm (text-to-cad)")
+    assert cc["agrees"] is True and cc["differences"] is None, cc
+    exact["projection"]["projected_area_mm2"] = 12000
+    cc = cross_check(g, exact, "cad step dfm (text-to-cad)")
+    assert cc["agrees"] is False and set(cc["differences"]) == {"projected_area_mm2"}, cc
     assert g["draft"]["reverse_draft_area_mm2"] == 0, g["draft"]   # straight box: no overhang
     assert r["depth_limit"]["method"] == "male" and r["depth_limit"]["max"] == 0.25   # strictest by default
     assert not r["depth_limit"]["ok"], "0.5 deep must fail a bare male tool"
@@ -865,6 +903,9 @@ def main():
     sp = ap.add_subparsers(dest="cmd", required=True)
     m = sp.add_parser("measure")
     m.add_argument("mesh")
+    m.add_argument("--step", default=None,
+                   help="the same part as STEP: lets text-to-cad's `cad` cross-check draft and projection "
+                        "on exact geometry")
     m.add_argument("--pull", default="z", help="direction the part comes off the tool: z, -z, y...")
     m.add_argument("--t", type=float, required=True, help="sheet thickness, mm — required, every wall number scales with it")
     m.add_argument("--clamp", type=float, default=25.0, help="clamped rim per side, mm")
@@ -904,7 +945,7 @@ def main():
     print(json.dumps(measure(mesh, axis(a.pull), a.t, a.clamp, a.trim, a.bar, dome, a.blow_rate,
                              blanks=blanks, path=a.mesh, pull_spec=a.pull, method=a.method,
                              window=blank_size(a.window) if a.window else None,
-                             blow_share=a.blow_share, given=given), indent=1))
+                             blow_share=a.blow_share, given=given, step=a.step), indent=1))
 
 
 if __name__ == "__main__":
