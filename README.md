@@ -57,10 +57,12 @@ python3 skills/thermoforming-dfm/scripts/vf_tool.py measure part.stl --pull z --
   the vacuum force on the mould base follows from the projected area.
 
 Nothing else is required to run it, and the built-in numbers are always the primary
-answer — the same part measures the same on every machine. If the
-[`dfm`](https://github.com/earthtojake/text-to-cad) skill happens to be installed
-alongside, it runs as a silent cross-check that speaks only when the two disagree. On a
-test part they agree to within 3 mm2 of projected area.
+answer — the same part measures the same on every machine. If
+[text-to-cad](https://github.com/earthtojake/text-to-cad) happens to be installed, it runs
+as a silent cross-check that speaks only when the two disagree: version 0.11 and later
+through its `cad` command on the part's STEP (`--step part.step`, it judges moulding on
+exact geometry only), older versions through `mold_tool.py` of its `dfm` skill on the
+mesh. On a test cup the projected areas agree within 0.2 %.
 
 ## Example
 

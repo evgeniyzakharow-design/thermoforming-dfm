@@ -105,14 +105,19 @@ form open and bend after — with what it costs: a loose insert leaves a visible
 hand operation every cycle, and whether that is acceptable is the customer's call.
 
 **The built-in numbers are always the primary answer**, so the same part measures the
-same on every machine. If the `dfm` skill of
-[text-to-cad](https://github.com/earthtojake/text-to-cad) is installed alongside (or
-`MOLD_TOOL` points at its `mold_tool.py`), it is run as a **silent cross-check**:
+same on every machine. If [text-to-cad](https://github.com/earthtojake/text-to-cad) is
+installed, it is run as a **silent cross-check** of zero draft and projected area:
+version 0.11 and later through its `cad` command (on PATH, or `CAD_BIN`) on the part's
+STEP, given as `--step part.step` — it judges moulding on exact geometry only; older
+versions through `mold_tool.py` of the `dfm` skill next to this one (or `MOLD_TOOL`).
 `geometry.cross_check` says `agrees: true` and nothing more, or lists the numbers that
-differ. A disagreement is a signal to look at the mesh, not to average — mold_tool pools
-facets by the surface they lie on, which usually makes it right about fillets tangent to
-the pull. Its `pulls` command also remains the fastest way to settle a pull direction
-when the obvious one is not obvious.
+differ. A disagreement is a signal to look at the model, not to average — the other tool
+judges every wall, the built-in one only the faces the sheet lies on, so walls the sheet
+never reaches (slots, the inner skin) differ by definition. To settle a pull direction
+when the obvious one is not obvious, `cad step dfm part.step --process molding
+--candidates` lists the axes (older: `mold_tool.py pulls`). Read its numbers, not its
+order: it ranks by injection-moulding criteria (features with no release, side actions),
+which can put an axis first that is plainly wrong for a sheet drawn over a tool.
 
 A screenshot supports a suspicion; it is not a measurement. Script parameters describe
 intent — verify the exported mesh matches them before treating a number as evidence.

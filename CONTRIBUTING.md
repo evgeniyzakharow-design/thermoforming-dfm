@@ -18,5 +18,6 @@ python skills/thermoforming-dfm/scripts/vf_tool.py selftest
 ```
 
 Keep `SKILL.md` short — detail belongs in `references/`. Do not add a second
-implementation of draft or undercut measurement: those come from `mold_tool.py` of the
-`dfm` skill, and two implementations would drift apart silently.
+third implementation of draft or undercut measurement: the built-in one is primary and
+text-to-cad's (`cad step dfm`, or `mold_tool.py` in its older releases) is the
+cross-check; more than two would drift apart silently.
